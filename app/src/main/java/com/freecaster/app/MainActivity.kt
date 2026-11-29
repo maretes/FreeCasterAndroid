@@ -405,6 +405,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyProbe(url: String, r: VideoProbe.Result) {
         val v = videos[url] ?: return
         val updated = v.copy(
+            kind = if (v.kind == VideoKind.OTHER) r.kind ?: v.kind else v.kind,
             duration = v.duration ?: r.duration,
             // A master playlist's best quality beats what the page happens to be playing right now
             height = if (r.adaptive) r.height ?: v.height else v.height ?: r.height,
@@ -763,7 +764,7 @@ class MainActivity : AppCompatActivity() {
         }
         val title = web.title ?: getString(R.string.kind_video)
         toast(getString(R.string.dlna_sending, d.name))
-        if (v.kind == VideoKind.HLS) toast(getString(R.string.dlna_hls_note))
+        if (v.kind.isStream) toast(getString(R.string.dlna_hls_note))
         ProxyService.start(this)
         val url = StreamProxy.proxify(ip, v.url, v.headers, mime)
         thread {

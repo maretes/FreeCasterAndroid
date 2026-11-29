@@ -6,11 +6,17 @@ import android.net.Uri
 enum class VideoKind(val label: String, val mime: String) {
     HLS("HLS", "application/x-mpegurl"),
     DASH("DASH", "application/dash+xml"),
+    SMOOTH("Smooth", "application/vnd.ms-sstr+xml"),
     MP4("MP4", "video/mp4"),
     WEBM("WebM", "video/webm"),
     MKV("MKV", "video/x-matroska"),
     MOV("MOV", "video/quicktime"),
-    OTHER("Video", "video/mp4"),
+    FLV("FLV", "video/x-flv"),
+    AVI("AVI", "video/x-msvideo"),
+    OTHER("Video", "video/mp4");
+
+    /** Streaming manifest rather than a single file. */
+    val isStream: Boolean get() = this == HLS || this == DASH || this == SMOOTH
 }
 
 data class DetectedVideo(
@@ -40,12 +46,41 @@ object VideoDetector {
             ""
         }
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") -> VideoKind.HLS
-            path.endsWith(".mpd") -> VideoKind.DASH
-            path.endsWith(".mp4") || path.endsWith(".m4v") -> VideoKind.MP4
+            path.endsWith(".m3u8") || lower.contains(".m3u8") || hlsHint.containsMatchIn(lower) -> VideoKind.HLS
+            path.endsWith(".mpd") || dashHint.containsMatchIn(lower) -> VideoKind.DASH
+            // Azure / IIS Smooth Streaming: .../video.ism/Manifest
+            smooth.containsMatchIn(path) -> VideoKind.SMOOTH
+            path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".3gp") -> VideoKind.MP4
             path.endsWith(".webm") -> VideoKind.WEBM
             path.endsWith(".mkv") -> VideoKind.MKV
             path.endsWith(".mov") -> VideoKind.MOV
+            path.endsWith(".flv") -> VideoKind.FLV
+            path.endsWith(".avi") -> VideoKind.AVI
+            else -> null
+        }
+    }
+
+    // Manifests without the usual extension: ?format=m3u8, (format=m3u8-aapl), /hls/master, /dash/manifest
+    private val hlsHint = Regex("format=m3u8|\\(format=m3u8|/hls/(master|playlist|index)(\\.|/|$|\\?)")
+    private val dashHint = Regex("format=mpd|\\(format=mpd|/dash/(manifest|master)(\\.|/|$|\\?)")
+    private val smooth = Regex("\\.isml?/manifest$")
+
+    /** Tells the kind from the first bytes of the file; null if they don't say. */
+    fun sniff(head: ByteArray): VideoKind? {
+        val text = String(head, Charsets.ISO_8859_1)
+        val t = text.trimStart('\u00EF', '\u00BB', '\u00BF', ' ', '\t', '\r', '\n')
+        return when {
+            t.startsWith("#EXTM3U") -> VideoKind.HLS
+            t.contains("<MPD") -> VideoKind.DASH
+            // Smooth Streaming manifests are often UTF-16
+            t.contains("<SmoothStreamingMedia") ||
+                String(head, Charsets.UTF_16).contains("<SmoothStreamingMedia") -> VideoKind.SMOOTH
+            text.length >= 8 && text.substring(4, 8) == "ftyp" ->
+                if (text.substring(8, minOf(12, text.length)) == "qt  ") VideoKind.MOV else VideoKind.MP4
+            text.startsWith("\u001A\u0045\u00DF\u00A3") ->
+                if (text.contains("webm")) VideoKind.WEBM else VideoKind.MKV
+            text.startsWith("FLV") -> VideoKind.FLV
+            text.startsWith("RIFF") && text.length >= 12 && text.substring(8, 12) == "AVI " -> VideoKind.AVI
             else -> null
         }
     }

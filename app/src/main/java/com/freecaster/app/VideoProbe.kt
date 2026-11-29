@@ -15,7 +15,13 @@ object VideoProbe {
     const val LIVE = -1.0
 
     /** [height]: picture height in pixels; [adaptive]: HLS/DASH that switches quality on its own. */
-    data class Result(val duration: Double? = null, val height: Int? = null, val adaptive: Boolean = false)
+    data class Result(
+        val duration: Double? = null,
+        val height: Int? = null,
+        val adaptive: Boolean = false,
+        /** The real kind, found from the content when the URL didn't tell. */
+        val kind: VideoKind? = null,
+    )
 
     private val pool = Executors.newFixedThreadPool(3)
     private val extinf = Regex("#EXTINF:\\s*([\\d.]+)")
@@ -37,7 +43,8 @@ object VideoProbe {
                 when (v.kind) {
                     VideoKind.HLS -> hls(v.url, v.headers)
                     VideoKind.DASH -> dash(v.url, v.headers)
-                    VideoKind.MP4, VideoKind.MOV, VideoKind.OTHER -> mp4(v.url, v.headers)
+                    VideoKind.MP4, VideoKind.MOV -> mp4(v.url, v.headers)
+                    VideoKind.OTHER -> unknown(v.url, v.headers)
                     else -> null
                 }
             } catch (e: Exception) {
@@ -45,6 +52,19 @@ object VideoProbe {
             }
             done(r ?: Result())
         }
+    }
+
+    /** No telling extension: read the first bytes to find out what it is, then probe as that. */
+    private fun unknown(url: String, headers: Map<String, String>): Result? {
+        val kind = range(url, headers, 0, 1024)?.let { VideoDetector.sniff(it) } ?: return null
+        val r = when (kind) {
+            VideoKind.HLS -> hls(url, headers)
+            VideoKind.DASH -> dash(url, headers)
+            VideoKind.MP4, VideoKind.MOV -> mp4(url, headers)
+            VideoKind.SMOOTH -> Result(adaptive = true)
+            else -> null
+        } ?: Result()
+        return r.copy(kind = kind)
     }
 
     private fun text(url: String, headers: Map<String, String>): String? {

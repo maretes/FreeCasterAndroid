@@ -5,7 +5,7 @@ The app is in English by default; Ukrainian can be picked in menu → **Language
 
 ## Features
 - Browser with an address bar and Google search
-- Finds videos on the page automatically (MP4, HLS `.m3u8`, DASH, WebM…), including inside nested frames
+- Finds videos on the page automatically (MP4, HLS `.m3u8`, DASH `.mpd`, Smooth Streaming, WebM, MKV, FLV…; links without an extension are recognised by their content), including inside nested frames
 - Shows the duration of each video and hides clips shorter than a minute (usually ads), with a button to show them anyway
 - **Cast via phone**: if a site refuses to serve the video to the TV, the phone relays it with the required headers (Referer, Cookie). A notification keeps it running with the screen off
 - **DLNA TVs** without Chromecast (Samsung, LG, Sony, Philips, Hisense, Kodi…): found automatically, with a remote

@@ -20,6 +20,18 @@ import androidx.media3.ui.PlayerView
 import okhttp3.Call
 import okhttp3.Request
 
+/**
+ * MIME type for ExoPlayer. Streams must be named (their URLs often have no telling extension);
+ * for files null lets ExoPlayer recognise the container from the data itself.
+ */
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+fun VideoKind.playerMime(): String? = when (this) {
+    VideoKind.HLS -> MimeTypes.APPLICATION_M3U8
+    VideoKind.DASH -> MimeTypes.APPLICATION_MPD
+    VideoKind.SMOOTH -> MimeTypes.APPLICATION_SS
+    else -> null
+}
+
 /** Built-in phone player: same site headers and tunnel as the browser, so videos open like on the page. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class PlayerActivity : AppCompatActivity() {
@@ -59,11 +71,7 @@ class PlayerActivity : AppCompatActivity() {
                 Toast.makeText(this@PlayerActivity, getString(R.string.player_error, error.errorCodeName), Toast.LENGTH_LONG).show()
             }
         })
-        val mime = when (kind) {
-            VideoKind.HLS -> MimeTypes.APPLICATION_M3U8
-            VideoKind.DASH -> MimeTypes.APPLICATION_MPD
-            else -> null
-        }
+        val mime = kind?.playerMime()
         p.setMediaItem(MediaItem.Builder().setUri(url).setMimeType(mime).build())
         p.seekTo(position)
         p.playWhenReady = true

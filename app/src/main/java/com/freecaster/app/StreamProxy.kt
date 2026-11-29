@@ -5,9 +5,11 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -15,15 +17,26 @@ import java.net.Proxy
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+import org.w3c.dom.Element
 
 /**
  * Small HTTP server on the phone. The Chromecast downloads the video through it,
  * and the phone adds the headers the site needs (Referer, Cookie, User-Agent).
- * HLS playlists are rewritten so segments go through the proxy too.
+ *
+ * Works for any format: addresses keep the site's path (/x/<id>/https/host/path), so relative
+ * references in any manifest resolve back into the proxy. Text manifests are recognised by their
+ * content, not the URL: HLS and DASH are rewritten precisely, any other text (Smooth Streaming,
+ * HDS, JSON playlists…) gets its absolute links wrapped.
  */
 object StreamProxy {
     private var server: Server? = null
-    private val headerSets = ConcurrentHashMap<String, Map<String, String>>()
+    /** What a proxied address needs: the site's headers and a Content-Type for generic answers. */
+    private data class Target(val headers: Map<String, String>, val mime: String?)
+    private val targets = ConcurrentHashMap<String, Target>()
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -33,6 +46,12 @@ object StreamProxy {
     private val uriAttr = Regex("URI=\"([^\"]+)\"")
     private val contentRange = Regex("bytes (\\d+)-(\\d+)/")
     private const val MAX_RESUMES = 6
+    /** Bytes looked at to tell a text manifest from video data. */
+    private const val SNIFF = 1024L
+    /** Larger answers are never treated as manifests. */
+    private const val MAX_MANIFEST = 8_000_000L
+    private val absoluteLink = Regex("https?:(?://|\\\\/\\\\/)[^\\s\"'<>]+")
+    private val namespaceBefore = Regex("(xmlns(:[\\w.-]+)?|schemaLocation)\\s*=\\s*[\"']\\s*$")
 
     /** DLNA flags: byte seeking (Range) supported, streaming transfer. Samsung TVs require them. */
     const val DLNA_FEATURES = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
@@ -68,23 +87,117 @@ object StreamProxy {
     }
 
     /**
-     * Returns an address like http://192.168.x.x:port/p?... for the Chromecast or a DLNA TV.
-     * [mime] replaces a missing or generic Content-Type from the site (TVs reject octet-stream).
+     * Returns an address like http://192.168.x.x:port/x/<id>/https/site/path for the Chromecast,
+     * a DLNA TV or another player. [mime] replaces a missing or generic Content-Type from the site
+     * (TVs reject octet-stream).
      */
     fun proxify(phoneIp: String, target: String, headers: Map<String, String>, mime: String? = null): String {
         val port = ensureStarted()
-        val id = Integer.toHexString(headers.hashCode())
-        headerSets[id] = headers
-        return "http://$phoneIp:$port" + localPath(target, id) +
-            (mime?.let { "&m=" + URLEncoder.encode(it, "UTF-8") } ?: "")
+        val t = Target(headers, mime)
+        val id = Integer.toHexString(t.hashCode())
+        targets[id] = t
+        val origin = "http://$phoneIp:$port"
+        val url = target.toHttpUrlOrNull() ?: return origin + localPath(target, id)
+        return pathUrl(origin, url, id)
     }
 
     private fun localPath(target: String, id: String) =
         "/p?h=$id&u=" + URLEncoder.encode(target, "UTF-8")
 
-    private fun rewritePlaylist(text: String, base: HttpUrl, id: String): String {
+    /**
+     * Path-style address /x/<id>/<scheme>/<host>/<path>: a relative reference inside any manifest
+     * (including DASH $Number$ templates the player fills in) resolves back into the proxy.
+     */
+    private fun pathUrl(origin: String, target: HttpUrl, id: String): String {
+        val host = if (target.host.contains(':')) "[${target.host}]" else target.host
+        val auth = if (target.port == HttpUrl.defaultPort(target.scheme)) host else "$host:${target.port}"
+        // The server decodes the path ('+' would turn into a space), so a literal '+' stays escaped
+        return "$origin/x/$id/${target.scheme}/$auth${target.encodedPath.replace("+", "%2B")}" +
+            (target.encodedQuery?.let { "?$it" } ?: "")
+    }
+
+    /** Attributes of a DASH manifest that hold segment or remote-element addresses. */
+    private val mpdUrlAttrs = setOf("media", "initialization", "index", "sourceURL", "href")
+    private val mpdUrlElements = setOf("Location", "PatchLocation")
+
+    /**
+     * Points every address in a DASH manifest at the proxy: BaseURL elements become absolute proxy
+     * addresses (the MPD gets one if it has none) and absolute segment templates are wrapped too.
+     * Relative templates then resolve against a proxied BaseURL. Null if it isn't a parseable MPD.
+     */
+    private fun rewriteMpd(xml: ByteArray, manifest: HttpUrl, origin: String, id: String): ByteArray? {
+        val doc = runCatching {
+            val f = DocumentBuilderFactory.newInstance()
+            f.isNamespaceAware = true
+            runCatching { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            f.newDocumentBuilder().parse(ByteArrayInputStream(xml))
+        }.getOrNull() ?: return null
+        val root = doc.documentElement ?: return null
+        if ((root.localName ?: root.nodeName) != "MPD") return null
+
+        fun name(e: Element) = e.localName ?: e.nodeName.substringAfter(':')
+        fun childElements(e: Element) =
+            (0 until e.childNodes.length).mapNotNull { e.childNodes.item(it) as? Element }
+        fun isAbsolute(ref: String) = ref.startsWith("/") || ref.startsWith("http://", true) || ref.startsWith("https://", true)
+
+        fun walk(el: Element, inherited: HttpUrl) {
+            val children = childElements(el)
+            // The first BaseURL is the one players use for everything below this element
+            var base: HttpUrl? = null
+            for (c in children) {
+                val n = name(c)
+                if (n == "BaseURL" || n in mpdUrlElements) {
+                    val abs = inherited.resolve(c.textContent.trim()) ?: continue
+                    if (n == "BaseURL" && base == null) base = abs
+                    c.textContent = pathUrl(origin, abs, id)
+                }
+            }
+            val here = base ?: inherited
+            val attrs = el.attributes
+            for (i in 0 until attrs.length) {
+                val a = attrs.item(i)
+                val an = a.localName ?: a.nodeName.substringAfter(':')
+                if (an in mpdUrlAttrs && isAbsolute(a.nodeValue.trim())) {
+                    here.resolve(a.nodeValue.trim())?.let { a.nodeValue = pathUrl(origin, it, id) }
+                }
+            }
+            for (c in children) if (name(c) != "BaseURL" && name(c) !in mpdUrlElements) walk(c, here)
+        }
+        walk(root, manifest)
+
+        if (childElements(root).none { name(it) == "BaseURL" }) {
+            val tag = root.prefix?.let { "$it:BaseURL" } ?: "BaseURL"
+            val b = doc.createElementNS(root.namespaceURI, tag)
+            b.textContent = pathUrl(origin, manifest, id)
+            root.insertBefore(b, root.firstChild)
+        }
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            TransformerFactory.newInstance().newTransformer().transform(DOMSource(doc), StreamResult(out))
+            out.toByteArray()
+        }.getOrNull()
+    }
+
+    /**
+     * Any other text manifest: wrap every absolute link (also JSON-escaped https:\/\/…).
+     * Relative ones already resolve into the proxy thanks to the path-style address.
+     */
+    private fun rewriteLinks(text: String, origin: String, id: String): String =
+        absoluteLink.replace(text) { m ->
+            val before = text.substring(maxOf(0, m.range.first - 60), m.range.first)
+            if (namespaceBefore.containsMatchIn(before)) return@replace m.value
+            val escaped = m.value.contains("\\/")
+            // Trailing punctuation of a sentence or a JSON/XML structure is not part of the link
+            val link = m.value.replace("\\/", "/").trimEnd(',', ';', ')', ']', '}', '.')
+            val tail = m.value.replace("\\/", "/").removePrefix(link)
+            val url = link.toHttpUrlOrNull() ?: return@replace m.value
+            val out = pathUrl(origin, url, id) + tail
+            if (escaped) out.replace("/", "\\/") else out
+        }
+
+    private fun rewritePlaylist(text: String, base: HttpUrl, origin: String, id: String): String {
         fun wrap(ref: String): String =
-            base.resolve(ref.trim())?.let { localPath(it.toString(), id) } ?: ref
+            base.resolve(ref.trim())?.let { pathUrl(origin, it, id) } ?: ref
         return text.lineSequence().joinToString("\n") { line ->
             val t = line.trim()
             when {
@@ -145,6 +258,20 @@ object StreamProxy {
         }
     }
 
+    private enum class Manifest { HLS, DASH, TEXT }
+
+    /** Tells a manifest from video data by its first bytes; null for binary data (video, segments). */
+    private fun manifestKind(head: String, type: String): Manifest? {
+        val t = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (t.startsWith("#EXTM3U")) return Manifest.HLS
+        if (t.contains("<MPD")) return Manifest.DASH
+        if (head.any { it == '\u0000' || it == '\uFFFD' }) return null
+        val textType = type.startsWith("text/") || type.contains("xml", true) || type.contains("json", true) ||
+            type.contains("mpegurl", true) || type.contains("f4m", true)
+        val looksText = t.startsWith("<") || t.startsWith("{") || t.startsWith("[") || t.startsWith("#")
+        return if (textType || looksText) Manifest.TEXT else null
+    }
+
     private class Status(private val code: Int, private val text: String) : Response.IStatus {
         override fun getDescription() = "$code $text"
         override fun getRequestStatus() = code
@@ -153,10 +280,26 @@ object StreamProxy {
     private class Server : NanoHTTPD(null, 0) {
         override fun serve(session: IHTTPSession): Response {
             if (session.method == Method.OPTIONS) return cors(text(200, ""))
-            val target = session.parameters["u"]?.firstOrNull() ?: return cors(text(404, "no url"))
-            val id = session.parameters["h"]?.firstOrNull() ?: ""
-            val headers = headerSets[id] ?: emptyMap()
-            val forcedMime = session.parameters["m"]?.firstOrNull()
+            val target: String
+            val id: String
+            var forcedMime: String? = null
+            if (session.uri.startsWith("/x/")) {
+                // /x/<id>/<scheme>/<host>/<path>?<query>: the site's own path, so relative links keep working
+                val parts = session.uri.removePrefix("/x/").split("/", limit = 4)
+                if (parts.size < 3) return cors(text(404, "bad path"))
+                val query = session.queryParameterString?.takeIf { it.isNotEmpty() }?.let { "?$it" } ?: ""
+                // The path arrives decoded: put back the escapes a URL can't do without
+                val path = parts.getOrElse(3) { "" }.replace("%", "%25").replace(" ", "%20")
+                target = "${parts[1]}://${parts[2]}/$path$query"
+                id = parts[0]
+            } else {
+                target = session.parameters["u"]?.firstOrNull() ?: return cors(text(404, "no url"))
+                id = session.parameters["h"]?.firstOrNull() ?: ""
+                forcedMime = session.parameters["m"]?.firstOrNull()
+            }
+            val t = targets[id]
+            val headers = t?.headers ?: emptyMap()
+            if (forcedMime == null) forcedMime = t?.mime
 
             val resp = try {
                 client().newCall(request(target, headers, session.headers["range"])).execute()
@@ -167,25 +310,43 @@ object StreamProxy {
             val type = resp.header("Content-Type") ?: ""
             val status = Status(resp.code, resp.message.ifEmpty { "OK" })
 
-            val looksLikePlaylist = type.contains("mpegurl", true) ||
-                resp.request.url.encodedPath.endsWith(".m3u8", true) ||
-                target.contains(".m3u8", true)
-
-            if (looksLikePlaylist && resp.isSuccessful) {
-                val bytes = body.bytes()
-                val txt = String(bytes, Charsets.UTF_8)
-                if (txt.trimStart().startsWith("#EXTM3U")) {
-                    val out = rewritePlaylist(txt, resp.request.url, id).toByteArray()
-                    return cors(
-                        newFixedLengthResponse(status, "application/vnd.apple.mpegurl", ByteArrayInputStream(out), out.size.toLong())
-                    )
+            val len = body.contentLength()
+            val origin = session.headers["host"]?.let { "http://$it" }
+            val media = (type.startsWith("video/") || type.startsWith("audio/") || type.startsWith("image/")) &&
+                !type.contains("mpegurl", true)
+            // A whole (not ranged) answer that may be a manifest: look at its first bytes
+            if (resp.code == 200 && session.method != Method.HEAD && origin != null && !media && len <= MAX_MANIFEST) {
+                val head = try {
+                    val src = body.source()
+                    src.request(SNIFF)
+                    src.buffer.snapshot(minOf(src.buffer.size, SNIFF).toInt()).utf8()
+                } catch (e: IOException) {
+                    resp.close()
+                    return cors(text(502, "upstream error: ${e.message}"))
                 }
-                return cors(newFixedLengthResponse(status, type.ifEmpty { "application/octet-stream" }, ByteArrayInputStream(bytes), bytes.size.toLong()))
+                val manifest = manifestKind(head, type)
+                if (manifest != null) {
+                    val bytes = try {
+                        body.bytes()
+                    } catch (e: IOException) {
+                        resp.close()
+                        return cors(text(502, "upstream error: ${e.message}"))
+                    }
+                    val url = resp.request.url
+                    val txt = String(bytes, Charsets.UTF_8)
+                    val (out, outType) = when (manifest) {
+                        Manifest.HLS -> rewritePlaylist(txt, url, origin, id).toByteArray() to "application/vnd.apple.mpegurl"
+                        Manifest.DASH -> (rewriteMpd(bytes, url, origin, id)
+                            ?: rewriteLinks(txt, origin, id).toByteArray()) to "application/dash+xml"
+                        Manifest.TEXT -> rewriteLinks(txt, origin, id).toByteArray() to
+                            type.ifEmpty { forcedMime ?: "text/plain" }
+                    }
+                    return cors(newFixedLengthResponse(status, outType, ByteArrayInputStream(out), out.size.toLong()))
+                }
             }
 
             val generic = type.isEmpty() || type.startsWith("application/octet-stream") || type.startsWith("binary/")
             val mime = if (generic) forcedMime ?: type.ifEmpty { "video/mp4" } else type
-            val len = body.contentLength()
             // TVs often ask with HEAD first: answer with the headers only
             if (session.method == Method.HEAD) {
                 resp.close()

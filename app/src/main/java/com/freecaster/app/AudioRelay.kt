@@ -13,7 +13,6 @@ import androidx.annotation.StringRes
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -115,11 +114,7 @@ object AudioRelay {
                 stop(appCtx)
             }
         })
-        val mime = when (v.kind) {
-            VideoKind.HLS -> MimeTypes.APPLICATION_M3U8
-            VideoKind.DASH -> MimeTypes.APPLICATION_MPD
-            else -> null
-        }
+        val mime = v.kind.playerMime()
         p.setMediaItem(MediaItem.Builder().setUri(v.url).setMimeType(mime).build())
         p.prepare()
         p.seekTo((rmc.approximateStreamPosition + delayMs + SEEK_LEAD_MS).coerceAtLeast(0))
