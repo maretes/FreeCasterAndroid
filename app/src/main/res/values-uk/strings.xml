@@ -34,6 +34,13 @@
     <string name="menu_ssh_settings">Налаштування SSH</string>
     <string name="menu_update">Перевірити оновлення</string>
     <string name="menu_language">Мова</string>
+    <string name="menu_error_log">Журнал помилок</string>
+    <string name="error_log_empty">Помилок не записано</string>
+    <string name="error_log_clear">Очистити</string>
+    <string name="error_log_cleared">Журнал помилок очищено</string>
+    <string name="crash_title">Застосунок аварійно закрився</string>
+    <string name="crash_text">Вибачте. Скопіюйте журнал помилок і надішліть разом з описом проблеми, щоб це виправити.</string>
+    <string name="crash_show">Показати</string>
     <string name="menu_about">Про додаток і підтримка</string>
     <string name="menu_clear">Очистити знайдені відео</string>
     <string name="checking_updates">Перевіряю оновлення…</string>

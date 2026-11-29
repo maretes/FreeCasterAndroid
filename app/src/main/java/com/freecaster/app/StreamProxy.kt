@@ -304,8 +304,10 @@ object StreamProxy {
             val resp = try {
                 client().newCall(request(target, headers, session.headers["range"])).execute()
             } catch (e: Exception) {
+                CrashLog.error("PROXY", target, e)
                 return cors(text(502, "upstream error: ${e.message}"))
             }
+            if (!resp.isSuccessful) CrashLog.error("PROXY", "HTTP ${resp.code} · $target")
             val body = resp.body ?: return cors(text(502, "empty body"))
             val type = resp.header("Content-Type") ?: ""
             val status = Status(resp.code, resp.message.ifEmpty { "OK" })

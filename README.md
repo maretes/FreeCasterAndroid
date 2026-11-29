@@ -15,6 +15,7 @@ The app is in English by default; Ukrainian can be picked in menu → **Language
 - Ad and pop-up blocking (toggle in the menu)
 - "Share → FreeCaster" from any app
 - In-app updates from GitHub Releases
+- **Error log** (menu): crashes and playback / cast errors with details, ready to copy into a bug report
 - Material You design (colors follow the wallpaper on Android 12+), English and Ukrainian UI
 
 ## Install

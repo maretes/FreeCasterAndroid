@@ -190,6 +190,16 @@ class MainActivity : AppCompatActivity() {
         if (SshSettings.wasEnabled(this) && !SshTunnel.isEnabled) {
             if (!SshTunnel.start(this) { firstLoad() }) firstLoad()
         } else firstLoad()
+
+        if (CrashLog.takeCrashPending()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.crash_title)
+                .setMessage(R.string.crash_text)
+                .setPositiveButton(R.string.copy) { _, _ -> copy(CrashLog.read()) }
+                .setNeutralButton(R.string.crash_show) { _, _ -> showErrorLog() }
+                .setNegativeButton(R.string.close, null)
+                .show()
+        }
     }
 
     override fun onStart() {
@@ -578,9 +588,11 @@ class MainActivity : AppCompatActivity() {
                 if (!viaPhone) watchDirectCast(client, v)
                 startActivity(Intent(this, ExpandedControlsActivity::class.java))
             } else if (!viaPhone) {
+                CrashLog.error("CAST", "direct load failed: ${result.status.statusCode} · ${v.kind} · ${v.url}")
                 toast(getString(R.string.cast_retry_phone))
                 cast(v, viaPhone = true)
             } else {
+                CrashLog.error("CAST", "load via phone failed: ${result.status.statusCode} · ${v.kind} · ${v.url}")
                 toast(getString(R.string.cast_failed, result.status.statusCode))
             }
         }
@@ -602,6 +614,7 @@ class MainActivity : AppCompatActivity() {
                 ) return
                 done = true
                 client.unregisterCallback(this)
+                CrashLog.error("CAST", "Chromecast playback error (${st.playerState}/${st.idleReason}) · ${v.kind} · ${v.url}")
                 toast(getString(R.string.cast_retry_phone))
                 cast(v, viaPhone = true)
             }
@@ -678,6 +691,7 @@ class MainActivity : AppCompatActivity() {
             R.id.action_language -> showLanguages()
             R.id.action_dlna_remote -> showDlnaRemote()
             R.id.action_about -> showAbout()
+            R.id.action_error_log -> showErrorLog()
             R.id.action_adblock -> {
                 adBlock = !adBlock
                 item.isChecked = adBlock
@@ -777,6 +791,7 @@ class MainActivity : AppCompatActivity() {
                     invalidateOptionsMenu()
                     showDlnaRemote()
                 }.onFailure {
+                    CrashLog.error("DLNA", "${d.name} (${d.model}) · ${v.kind} · ${v.url}", it)
                     toast(getString(R.string.dlna_failed, it.message))
                 }
             }
@@ -955,6 +970,34 @@ class MainActivity : AppCompatActivity() {
                 AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tags[i]))
             }
             .show()
+    }
+
+    /** The error log, selectable and copyable, to send with a bug report. */
+    private fun showErrorLog() {
+        val log = CrashLog.read()
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val text = TextView(this).apply {
+            text = log.ifEmpty { getString(R.string.error_log_empty) }
+            setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(text) }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.menu_error_log)
+            .setView(scroll)
+            .setNegativeButton(R.string.close, null)
+        if (log.isNotEmpty()) {
+            dialog.setPositiveButton(R.string.copy) { _, _ -> copy(log) }
+            dialog.setNeutralButton(R.string.error_log_clear) { _, _ ->
+                CrashLog.clear()
+                toast(getString(R.string.error_log_cleared))
+            }
+        }
+        dialog.show()
+        // Newest entries are at the end
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun showAbout() {

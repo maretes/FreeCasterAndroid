@@ -8,6 +8,7 @@ import com.google.android.material.color.DynamicColors
 class FreeCasterApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         // Material You: colors from the wallpaper on Android 12+
         DynamicColors.applyToActivitiesIfAvailable(this)
 

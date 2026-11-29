@@ -68,6 +68,7 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                CrashLog.error("PLAYER", "${error.errorCodeName} · ${kind ?: "?"} · $url", error)
                 Toast.makeText(this@PlayerActivity, getString(R.string.player_error, error.errorCodeName), Toast.LENGTH_LONG).show()
             }
         })

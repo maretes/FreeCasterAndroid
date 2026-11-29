@@ -24,6 +24,7 @@
     <item android:id="@+id/action_ssh_settings" android:title="@string/menu_connection" app:showAsAction="never" />
     <item android:id="@+id/action_update" android:title="@string/menu_update" app:showAsAction="never" />
     <item android:id="@+id/action_language" android:title="@string/menu_language" app:showAsAction="never" />
+    <item android:id="@+id/action_error_log" android:title="@string/menu_error_log" app:showAsAction="never" />
     <item android:id="@+id/action_about" android:title="@string/menu_about" app:showAsAction="never" />
     <item android:id="@+id/action_clear" android:title="@string/menu_clear" app:showAsAction="never" />
 </menu>

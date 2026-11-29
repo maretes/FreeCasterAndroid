@@ -110,6 +110,7 @@ object AudioRelay {
         p.setWakeMode(C.WAKE_MODE_NETWORK)
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                CrashLog.error("AUDIO", "${error.errorCodeName} · ${v.kind} · ${v.url}", error)
                 toast(appCtx, appCtx.getString(R.string.audio_failed, error.errorCodeName))
                 stop(appCtx)
             }
